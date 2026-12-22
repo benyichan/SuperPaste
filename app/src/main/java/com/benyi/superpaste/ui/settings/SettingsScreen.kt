@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -342,6 +343,73 @@ fun SettingsScreen(bottomPadding: PaddingValues, onOpenRules: () -> Unit) {
                             }
                         },
                     )
+                    // 自定义提取类型：启用的自定义「提取」规则也能作为独立行提取
+                    val extractRules by vm.extractRules.collectAsState()
+                    var showAddRule by remember { mutableStateOf(false) }
+                    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("自定义提取类型", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary, modifier = Modifier.weight(1f))
+                            Text(
+                                "＋ 新增",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.accentDeep,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showAddRule = true }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("settings_add_extract_type"),
+                            )
+                        }
+                        if (extractRules.isEmpty()) {
+                            Text("还没有。点「＋ 新增」用正则定义一类要提取的内容", style = MaterialTheme.typography.bodySmall, color = c.inkTertiary)
+                        } else {
+                            FlowRow(
+                                Modifier.padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                extractRules.forEach { rule ->
+                                    FilterChip(text = rule.name, selected = true, onClick = { onOpenRules() })
+                                }
+                            }
+                        }
+                    }
+                    if (showAddRule) {
+                        var ruleName by remember { mutableStateOf("") }
+                        var ruleMatch by remember { mutableStateOf("") }
+                        var ruleRegex by remember { mutableStateOf(true) }
+                        AcrylicDialog(
+                            onDismiss = { showAddRule = false },
+                            title = "新增自定义提取类型",
+                            text = "匹配到的内容会像内置类型一样提取成独立行。正则模式下，有括号会取第 1 个括号里的内容。",
+                            actions = {
+                                GlassButton("取消", onClick = { showAddRule = false }, modifier = Modifier.weight(1f))
+                                GlassButton("添加", onClick = {
+                                    val nm = ruleName.trim()
+                                    val mt = ruleMatch
+                                    if (nm.isEmpty()) {
+                                        Toasts.error("先给提取类型起个名字")
+                                    } else if (mt.isEmpty()) {
+                                        Toasts.error("匹配内容不能为空")
+                                    } else {
+                                        if (ruleRegex) {
+                                            val err = com.benyi.superpaste.domain.rules.SafeRegex.compileError(mt)
+                                            if (err != null) {
+                                                Toasts.error("正则有误：$err")
+                                                return@GlassButton
+                                            }
+                                        }
+                                        vm.addExtractRule(nm, mt, ruleRegex) { ok -> if (ok) showAddRule = false }
+                                    }
+                                }, modifier = Modifier.weight(1f).testTag("settings_extract_type_confirm"))
+                            },
+                        ) {
+                            FormTextField(ruleName, { ruleName = it }, "名称", modifier = Modifier.fillMaxWidth(), placeholder = "比如：邀请码")
+                            FormTextField(ruleMatch, { ruleMatch = it }, if (ruleRegex) "正则" else "匹配内容", modifier = Modifier.fillMaxWidth(), singleLine = false, maxLines = 3)
+                            SwitchRow(title = "正则模式", subtitle = "关掉按字面文本匹配", checked = ruleRegex, onCheckedChange = { ruleRegex = it })
+                        }
+                    }
                 }
                 SwitchRow(
                     title = "手机号标准化",
@@ -484,16 +552,19 @@ private fun ActionRow(
     }
 }
 
-/** 提取类型的多选片 */
+/** 提取类型的多选片：按内容宽度排列、自动换行，避免长短不一导致有的挤换行 */
 @Composable
 private fun TypeChips(selected: Set<EntityType>, onToggle: (EntityType) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         EntityType.entries.forEach { type ->
             FilterChip(
                 text = type.label,
                 selected = type in selected,
                 onClick = { onToggle(type) },
-                modifier = Modifier.weight(1f),
             )
         }
     }

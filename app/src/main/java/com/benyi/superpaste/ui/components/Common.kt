@@ -352,6 +352,9 @@ fun FilterChip(
             text,
             style = MaterialTheme.typography.labelMedium,
             color = if (selected) c.toastInk else c.inkSecondary,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

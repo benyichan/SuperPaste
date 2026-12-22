@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,6 +36,40 @@ class SettingsViewModel : ViewModel() {
     /** 读库文件头得到的真实加密状态；null 表示还没有库文件 */
     private val _fileEncrypted = MutableStateFlow<Boolean?>(null)
     val fileEncrypted: StateFlow<Boolean?> = _fileEncrypted.asStateFlow()
+
+    /** 自定义提取规则（启用中的），给「提取为独立行」做自定义类型用 */
+    val extractRules: StateFlow<List<com.benyi.superpaste.domain.model.CustomRule>> = AppGraph.rules.rules
+        .map { list -> list.filter { it.enabled && it.type == com.benyi.superpaste.domain.model.RuleType.EXTRACT } }
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 新建一条自定义提取规则（名称 + 匹配内容/正则），成功返回 true */
+    fun addExtractRule(name: String, match: String, regex: Boolean, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis()
+                AppGraph.rules.save(
+                    com.benyi.superpaste.domain.model.CustomRule(
+                        id = java.util.UUID.randomUUID().toString(),
+                        name = name.trim(),
+                        type = com.benyi.superpaste.domain.model.RuleType.EXTRACT,
+                        regex = regex,
+                        match = match,
+                        scope = com.benyi.superpaste.domain.model.RuleScope.LINE,
+                        timing = com.benyi.superpaste.domain.model.RuleTiming.AFTER_PRESET,
+                        enabled = true,
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                )
+                Toasts.success("已新增提取类型「${name.trim()}」")
+                onDone(true)
+            } catch (e: Exception) {
+                Toasts.error("新增失败：${e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName}")
+                onDone(false)
+            }
+        }
+    }
 
     init {
         refreshFileState()

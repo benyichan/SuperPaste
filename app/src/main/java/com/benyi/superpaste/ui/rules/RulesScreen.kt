@@ -84,6 +84,7 @@ fun RulesScreen(bottomPadding: PaddingValues, rootVm: RootViewModel) {
                         modifier = Modifier.testTag("preset_${info.id}"),
                     )
                     if (info.id == PresetIds.TABS && preset.tabEnabled) {
+                        // 与上方预设行同一缩进规格，开关列对齐
                         SwitchRow(
                             title = "转为空格",
                             subtitle = if (preset.tabMode == TabMode.TO_SPACE) "开启：制表符转成空格" else "关闭：直接删除制表符",
@@ -91,7 +92,7 @@ fun RulesScreen(bottomPadding: PaddingValues, rootVm: RootViewModel) {
                             onCheckedChange = { on ->
                                 vm.setTabMode(if (on) TabMode.TO_SPACE else TabMode.DELETE)
                             },
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).testTag("tab_mode_switch"),
+                            modifier = Modifier.testTag("tab_mode_switch"),
                         )
                     }
                 }
