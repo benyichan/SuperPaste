@@ -91,7 +91,11 @@ import com.benyi.superpaste.ui.theme.entityColors
 import com.benyi.superpaste.vm.CleanViewModel
 import com.benyi.superpaste.vm.DuplicatePrompt
 import com.benyi.superpaste.vm.EntityPopup
-import com.benyi.superpaste.vm.ExtractChoice
+import com.benyi.superpaste.vm.ENTITY_EXTRACTS
+import com.benyi.superpaste.vm.ExtractSelection
+
+/** 结果行数超过这个数就默认折叠 */
+private const val RESULT_COLLAPSE_LIMIT = 8
 
 /** 清洗页：输入卡在上，结果区在下，同一个列表里滚动 */
 @Composable
@@ -104,6 +108,7 @@ fun CleanScreen(
     val vm: CleanViewModel = viewModel()
     val state by vm.state.collectAsState()
     val context = LocalContext.current
+    val c = LocalAcrylicColors.current
     // 大文本 + 进度 tick 时重组频繁，整段结果文本只在行列表变化时重算
     val resultText = remember(state.resultLines) { state.resultLines.joinToString("\n") { it.text } }
 
@@ -135,6 +140,7 @@ fun CleanScreen(
                 canUndo = state.canUndo,
                 canRedo = state.canRedo,
                 busy = state.busy,
+                hasResult = state.result != null,
                 onOpenTrial = onOpenTrial,
             )
         }
@@ -154,7 +160,11 @@ fun CleanScreen(
                     stale = state.stale,
                 )
             }
-            itemsIndexed(state.resultLines, key = { index, _ -> "line_$index" }) { index, line ->
+            // 行数多时默认只显示前几条，其余折叠，支持展开
+            val totalLines = state.resultLines.size
+            val collapsed = totalLines > RESULT_COLLAPSE_LIMIT && !state.resultExpanded
+            val shown = if (collapsed) RESULT_COLLAPSE_LIMIT else totalLines
+            itemsIndexed(state.resultLines.take(shown), key = { index, _ -> "line_$index" }) { index, line ->
                 ResultRow(
                     index = index,
                     line = line,
@@ -167,6 +177,34 @@ fun CleanScreen(
                     onToggle = { vm.toggleSelected(index) },
                     onLongPress = { vm.longPress(index) },
                 )
+            }
+            if (totalLines > RESULT_COLLAPSE_LIMIT && result != null) {
+                item(key = "result_expand") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(c.buttonFill)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { vm.toggleResultExpanded() }
+                            .padding(vertical = 12.dp)
+                            .testTag("clean_result_expand"),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            if (state.resultExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            tint = c.accentDeep,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (state.resultExpanded) "收起（共 $totalLines 行）" else "还有 ${totalLines - RESULT_COLLAPSE_LIMIT} 行，点此展开",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.accentDeep,
+                        )
+                    }
+                }
             }
             if (result != null) {
                 item(key = "result_footer") {
@@ -197,6 +235,7 @@ private fun InputCard(
     canUndo: Boolean,
     canRedo: Boolean,
     busy: Boolean,
+    hasResult: Boolean,
     onOpenTrial: () -> Unit,
 ) {
     val c = LocalAcrylicColors.current
@@ -259,7 +298,12 @@ private fun InputCard(
                 onClick = { vm.readClipboard(context) },
                 modifier = Modifier.weight(1f).testTag("clean_read_clipboard"),
             )
-            ToolButton(Icons.Outlined.Delete, "清空", onClick = vm::clearInput, enabled = input.isNotEmpty(), modifier = Modifier.weight(1f).testTag("clean_clear"))
+            ToolButton(
+                Icons.Outlined.Delete, "清空",
+                onClick = vm::clearAll,
+                enabled = input.isNotEmpty() || hasResult,
+                modifier = Modifier.weight(1f).testTag("clean_clear"),
+            )
             ToolButton(Icons.AutoMirrored.Outlined.Undo, "撤销", onClick = vm::undo, enabled = canUndo, modifier = Modifier.weight(1f).testTag("clean_undo"))
             ToolButton(Icons.AutoMirrored.Outlined.Redo, "恢复", onClick = vm::redo, enabled = canRedo, modifier = Modifier.weight(1f).testTag("clean_redo"))
         }
@@ -288,14 +332,17 @@ private fun ResultHeader(
     durationMs: Long,
     entityCounts: Map<EntityType, Int>,
     keepBlank: Boolean,
-    extract: ExtractChoice,
+    extract: ExtractSelection,
     selecting: Boolean,
     busy: Boolean,
     progress: Int?,
     stale: Boolean,
 ) {
     val c = LocalAcrylicColors.current
+    val customRules by com.benyi.superpaste.data.AppGraph.rules.rules.collectAsState(initial = emptyList())
+    val extractRules = customRules.filter { it.enabled && it.type == com.benyi.superpaste.domain.model.RuleType.EXTRACT }
     var extractMenu by remember { mutableStateOf(false) }
+    val isFollow = extract.types == null && extract.ruleId == null
     GlassCard(contentPadding = PaddingValues(18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -322,13 +369,13 @@ private fun ResultHeader(
             )
             Box {
                 FilterChip(
-                    text = if (extract == ExtractChoice.FOLLOW) "提取" else "提取：${extract.label}",
-                    selected = extract != ExtractChoice.FOLLOW,
+                    text = if (isFollow) "提取" else "提取：${extract.label}",
+                    selected = !isFollow,
                     onClick = { extractMenu = true },
                     modifier = Modifier.testTag("clean_extract"),
                 )
                 DropdownMenu(expanded = extractMenu, onDismissRequest = { extractMenu = false }) {
-                    ExtractChoice.entries.forEach { choice ->
+                    ENTITY_EXTRACTS.forEach { choice ->
                         DropdownMenuItem(
                             text = { Text(choice.label) },
                             onClick = {
@@ -336,6 +383,18 @@ private fun ResultHeader(
                                 vm.setExtract(choice)
                             },
                         )
+                    }
+                    if (extractRules.isNotEmpty()) {
+                        DropdownMenuItem(text = { Text("—— 自定义提取规则 ——") }, enabled = false, onClick = {})
+                        extractRules.forEach { rule ->
+                            DropdownMenuItem(
+                                text = { Text(rule.name) },
+                                onClick = {
+                                    extractMenu = false
+                                    vm.setExtract(ExtractSelection(label = rule.name, ruleId = rule.id))
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -517,6 +576,10 @@ private fun ResultFooter(
 @Composable
 private fun SummaryBlock(result: FormatResult, expanded: Boolean, onToggle: () -> Unit) {
     val c = LocalAcrylicColors.current
+    var showAll by remember { mutableStateOf(false) }
+    // 默认只显示有命中或失败的规则，其余（未命中/停用）收起
+    val notable = result.summary.filter { it.status == RuleStatus.RAN || it.status == RuleStatus.FAILED }
+    val shown = if (showAll || !expanded) result.summary else notable
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
@@ -548,7 +611,7 @@ private fun SummaryBlock(result: FormatResult, expanded: Boolean, onToggle: () -
             InsetSurface(Modifier.fillMaxWidth(), contentPadding = 12.dp) {
                 Column {
                     var lastStage = -1
-                    result.summary.forEach { item ->
+                    shown.forEach { item ->
                         if (item.stage != lastStage) {
                             lastStage = item.stage
                             Text(
@@ -563,6 +626,18 @@ private fun SummaryBlock(result: FormatResult, expanded: Boolean, onToggle: () -
                             kind = item.kind.label,
                             status = statusText(item.status, item.hits),
                             message = item.message,
+                        )
+                    }
+                    if (result.summary.size > notable.size) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            if (showAll) "收起未命中的规则" else "还有 ${result.summary.size - notable.size} 条未命中/停用，点此展开",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.accentDeep,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showAll = !showAll }
+                                .padding(vertical = 6.dp),
                         )
                     }
                 }
@@ -598,21 +673,34 @@ private fun SummaryRow(name: String, kind: String, status: String, message: Stri
 @Composable
 private fun EntityPopupDialog(vm: CleanViewModel, popup: EntityPopup) {
     val context = LocalContext.current
+    val c = LocalAcrylicColors.current
     val entity = popup.entity
     val current = vm.entityText(popup)
     val rawChanged = current != null && entity.raw != current
-    val body = buildString {
-        append("命中规则：").append(entity.ruleName).append('\n')
-        append(current ?: entity.raw)
-        if (rawChanged) append("\n原始写法：").append(entity.raw)
-    }
-    AcrylicDialog(onDismiss = vm::dismissEntity, title = entity.type.label, text = body, actions = {
-        if (rawChanged) {
-            GlassButton("复制原始", onClick = { vm.copyEntity(context, popup, raw = true) }, modifier = Modifier.weight(1f))
+    AcrylicDialog(
+        onDismiss = vm::dismissEntity,
+        title = entity.type.label,
+        actions = {
+            if (rawChanged) {
+                GlassButton("复制原始", onClick = { vm.copyEntity(context, popup, raw = true) }, modifier = Modifier.weight(1f))
+            }
+            GlassButton("复制", onClick = { vm.copyEntity(context, popup, raw = false) }, modifier = Modifier.weight(1f))
+            GlassButton("记录", onClick = { vm.recordEntity(popup) }, modifier = Modifier.weight(1f))
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("命中规则：${entity.ruleName}", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+            InsetSurface(Modifier.fillMaxWidth(), contentPadding = 10.dp) {
+                Text(current ?: entity.raw, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+            }
+            if (rawChanged) {
+                Text("原始写法：", style = MaterialTheme.typography.labelSmall, color = c.inkTertiary)
+                InsetSurface(Modifier.fillMaxWidth(), contentPadding = 10.dp) {
+                    Text(entity.raw, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                }
+            }
         }
-        GlassButton("复制", onClick = { vm.copyEntity(context, popup, raw = false) }, modifier = Modifier.weight(1f))
-        GlassButton("记录", onClick = { vm.recordEntity(popup) }, modifier = Modifier.weight(1f))
-    })
+    }
 }
 
 /** 记录时撞上已有内容：让用户选跳过还是照样记 */

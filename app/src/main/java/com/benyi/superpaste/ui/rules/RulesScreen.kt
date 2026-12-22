@@ -41,7 +41,6 @@ import com.benyi.superpaste.domain.model.PresetSettings
 import com.benyi.superpaste.domain.model.RuleScope
 import com.benyi.superpaste.domain.model.RuleType
 import com.benyi.superpaste.domain.model.TabMode
-import com.benyi.superpaste.domain.model.code
 import com.benyi.superpaste.domain.rules.PresetIds
 import com.benyi.superpaste.domain.rules.Presets
 import com.benyi.superpaste.domain.settings.isEnabled
@@ -85,19 +84,15 @@ fun RulesScreen(bottomPadding: PaddingValues, rootVm: RootViewModel) {
                         modifier = Modifier.testTag("preset_${info.id}"),
                     )
                     if (info.id == PresetIds.TABS && preset.tabEnabled) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, bottom = 10.dp, end = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            TabMode.entries.forEach { mode ->
-                                FilterChip(
-                                    text = mode.label,
-                                    selected = preset.tabMode == mode,
-                                    onClick = { vm.setTabMode(mode) },
-                                    modifier = Modifier.testTag("tab_mode_${mode.code()}"),
-                                )
-                            }
-                        }
+                        SwitchRow(
+                            title = "转为空格",
+                            subtitle = if (preset.tabMode == TabMode.TO_SPACE) "开启：制表符转成空格" else "关闭：直接删除制表符",
+                            checked = preset.tabMode == TabMode.TO_SPACE,
+                            onCheckedChange = { on ->
+                                vm.setTabMode(if (on) TabMode.TO_SPACE else TabMode.DELETE)
+                            },
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).testTag("tab_mode_switch"),
+                        )
                     }
                 }
             }

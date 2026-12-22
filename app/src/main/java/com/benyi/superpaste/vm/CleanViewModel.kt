@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.benyi.superpaste.data.AppGraph
+import com.benyi.superpaste.domain.model.CustomRule
 import com.benyi.superpaste.domain.model.Entity
 import com.benyi.superpaste.domain.model.EntityType
 import com.benyi.superpaste.domain.model.FormatRequest
@@ -26,15 +27,24 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 结果区「提取」入口的选项 */
-enum class ExtractChoice(val label: String, val types: Set<EntityType>?) {
-    FOLLOW("跟随设置", null),
-    NONE("不提取", emptySet()),
-    PHONE("只留手机号", setOf(EntityType.PHONE)),
-    EMAIL("只留邮箱", setOf(EntityType.EMAIL)),
-    URL("只留网址", setOf(EntityType.URL)),
-    ALL("全部实体", EntityType.ALL),
-}
+/** 结果区「提取」入口的选中项。实体类型用预置项，自定义规则用 ruleId */
+data class ExtractSelection(
+    val label: String,
+    /** 选中的实体类型；null 表示不按类型提取 */
+    val types: Set<EntityType>? = null,
+    /** 选中的自定义提取规则 id；null 表示不按规则提取 */
+    val ruleId: String? = null,
+)
+
+/** 常用实体类型提取项 */
+val ENTITY_EXTRACTS = listOf(
+    ExtractSelection("跟随设置"),
+    ExtractSelection("不提取", types = emptySet()),
+    ExtractSelection("只留手机号", types = setOf(EntityType.PHONE)),
+    ExtractSelection("只留邮箱", types = setOf(EntityType.EMAIL)),
+    ExtractSelection("只留网址", types = setOf(EntityType.URL)),
+    ExtractSelection("全部实体", types = EntityType.ALL),
+)
 
 data class CleanUiState(
     val input: String = "",
@@ -48,10 +58,12 @@ data class CleanUiState(
     val progress: Int? = null,
     /** null 跟随设置；true 保留空行 */
     val keepBlank: Boolean? = null,
-    val extract: ExtractChoice = ExtractChoice.FOLLOW,
+    val extract: ExtractSelection = ENTITY_EXTRACTS[0],
     val selecting: Boolean = false,
     val selection: Set<Int> = emptySet(),
     val summaryExpanded: Boolean = false,
+    /** 结果行数超过阈值时默认折叠，展开后显示全部 */
+    val resultExpanded: Boolean = false,
     /** 当前结果里已经记录过的行号 */
     val recorded: Set<Int> = emptySet(),
     val duplicatePrompt: DuplicatePrompt? = null,
@@ -124,8 +136,26 @@ class CleanViewModel : ViewModel() {
         _state.update { it.copy(input = next, canUndo = true, canRedo = redoStack.isNotEmpty()) }
     }
 
-    /** 清空也入撤销栈，点撤销能找回来 */
-    fun clearInput() = replaceWhole("")
+    /** 清空输入与结果、撤销栈 */
+    fun clearAll() {
+        replaceWhole("")
+        undoStack.clear()
+        redoStack.clear()
+        formatHistory.clear()
+        _state.update {
+            it.copy(
+                result = null,
+                formatDepth = 0,
+                canUndo = false,
+                canRedo = false,
+                recorded = emptySet(),
+                selection = emptySet(),
+                selecting = false,
+                resultExpanded = false,
+            )
+        }
+        Toasts.success("已清空输入与清洗结果")
+    }
 
     fun loadSample() {
         replaceWhole(SampleText.TEXT)
@@ -193,7 +223,7 @@ class CleanViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 val settings = AppGraph.settings.snapshot()
-                val rules = AppGraph.rules.all()
+                val rules = effectiveRules(ui)
                 val request = FormatRequest(base, effectiveSettings(settings, ui), rules)
                 val result = withContext(Dispatchers.Default) {
                     engine.format(
@@ -248,15 +278,23 @@ class CleanViewModel : ViewModel() {
     private fun effectiveSettings(base: AppSettings, ui: CleanUiState): FormatSettings {
         val preset = ui.keepBlank?.let { keep -> base.format.preset.copy(dropBlankLines = !keep) } ?: base.format.preset
         val r = base.format.recognize
-        val recognize = when (val choice = ui.extract) {
-            ExtractChoice.FOLLOW -> r
-            ExtractChoice.NONE -> r.copy(extract = false)
-            else -> {
-                val types = choice.types.orEmpty()
-                r.copy(enabled = true, types = r.types + types, extract = true, extractTypes = types)
-            }
+        val choice = ui.extract
+        val recognize = when {
+            // 按自定义规则提取：关掉标准实体提取，避免标准实体行混进来
+            choice.ruleId != null -> r.copy(extract = false)
+            choice.types == null -> r
+            choice.types.isEmpty() -> r.copy(extract = false)
+            else -> r.copy(enabled = true, types = r.types + choice.types, extract = true, extractTypes = choice.types)
         }
         return FormatSettings(preset, recognize)
+    }
+
+    /** 本次参与格式化的规则：选中了自定义提取项时，只保留那一条提取规则 */
+    private suspend fun effectiveRules(ui: CleanUiState): List<CustomRule> {
+        val all = AppGraph.rules.all()
+        val ruleId = ui.extract.ruleId ?: return all
+        val picked = all.firstOrNull { it.id == ruleId }
+        return if (picked != null) listOf(picked.copy(enabled = true)) else all
     }
 
     /** 切换「保留空行」「提取」后按原文重跑；替换栈顶，不额外多一步可撤销 */
@@ -270,7 +308,7 @@ class CleanViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 val settings = AppGraph.settings.snapshot()
-                val rules = AppGraph.rules.all()
+                val rules = effectiveRules(ui)
                 val result = withContext(Dispatchers.Default) {
                     engine.format(
                         FormatRequest(base, effectiveSettings(settings, ui), rules),
@@ -300,6 +338,7 @@ class CleanViewModel : ViewModel() {
                 selection = emptySet(),
                 selecting = false,
                 recorded = emptySet(),
+                resultExpanded = false,
             )
         }
     }
@@ -324,13 +363,15 @@ class CleanViewModel : ViewModel() {
         reflow()
     }
 
-    fun setExtract(choice: ExtractChoice) {
+    fun setExtract(choice: ExtractSelection) {
         if (choice == _state.value.extract) return
         _state.update { it.copy(extract = choice) }
         reflow()
     }
 
     fun toggleSummary() = _state.update { it.copy(summaryExpanded = !it.summaryExpanded) }
+
+    fun toggleResultExpanded() = _state.update { it.copy(resultExpanded = !it.resultExpanded) }
 
     // ---------- 复制 ----------
 
